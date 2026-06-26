@@ -1,0 +1,95 @@
+name: CI/CD
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Docker image tag for manual build"
+        required: false
+        default: "manual"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare image name
+        shell: bash
+        env:
+          MANUAL_IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          image_name="${GITHUB_REPOSITORY,,}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            image_tag="${MANUAL_IMAGE_TAG}"
+            if [ -z "${image_tag}" ]; then
+              image_tag="manual-${GITHUB_RUN_NUMBER}"
+            fi
+          else
+            image_tag="${GITHUB_REF_NAME}"
+          fi
+
+          echo "IMAGE=${REGISTRY}/${image_name}:${image_tag}" >> "${GITHUB_ENV}"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Configure kubeconfig
+        shell: bash
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          mkdir -p "${HOME}/.kube"
+          printf '%s' "${KUBE_CONFIG}" > "${HOME}/.kube/config"
+          chmod 600 "${HOME}/.kube/config"
+
+      - name: Deploy to Kubernetes
+        shell: bash
+        env:
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+          INGRESS_CLASS: ${{ vars.INGRESS_CLASS }}
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl set image -f k8s/deployment.yaml http-demo="${IMAGE}" --local -o yaml | kubectl apply -f -
+
+          if [ -n "${APP_DOMAIN}" ]; then
+            kubectl -n cicd-demo create ingress http-demo \
+              --class="${INGRESS_CLASS:-nginx}" \
+              --rule="${APP_DOMAIN}/*=http-demo:80" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          else
+            kubectl apply -f k8s/ingress.yaml
+          fi
+
+          kubectl -n cicd-demo rollout status deployment/http-demo --timeout=180s

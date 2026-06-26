@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: http-demo
+  namespace: cicd-demo
+  labels:
+    app: http-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: http-demo
+  template:
+    metadata:
+      labels:
+        app: http-demo
+    spec:
+      containers:
+        - name: http-demo
+          image: http-demo:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
